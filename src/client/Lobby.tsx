@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import type { RoomState } from '../shared/protocol';
-import { MAX_PLAYERS, MIN_PLAYERS, QUEST_SIZES, ROLE_INFO, ROLE_SETS, failsNeeded, type Role } from '../shared/rules';
+import {
+  MAX_PLAYERS, MIN_PLAYERS, QUEST_SIZES, ROLE_INFO, ROLE_SETS, TIMER_SPEEDS, failsNeeded, phaseSeconds,
+  type Role, type TimerSpeed,
+} from '../shared/rules';
 import { call } from './socket';
 import type { Run } from './App';
 
@@ -80,6 +83,22 @@ export function Lobby({ room, me, run, onLeave }: { room: RoomState; me: string;
           />
           <span>Lady of the Lake</span>
         </label>
+        <div className="small"><strong>Time limits</strong></div>
+        <div className="segmented" role="radiogroup" aria-label="Time limits">
+          {(Object.keys(TIMER_SPEEDS) as TimerSpeed[]).map((speed) => (
+            <button
+              key={speed}
+              role="radio"
+              aria-checked={room.timerSpeed === speed}
+              className={room.timerSpeed === speed ? 'chosen' : ''}
+              disabled={!isHost}
+              onClick={() => run(() => call('setTimers', { speed }))}
+            >
+              {TIMER_SPEEDS[speed].label}
+            </button>
+          ))}
+        </div>
+        <p className="muted small" style={{ marginBottom: 12 }}>{timerSummary(room.timerSpeed)}</p>
         {valid ? <Setup n={n} /> : <p className="muted">Waiting for players: you need {MIN_PLAYERS}–{MAX_PLAYERS}.</p>}
       </div>
 
@@ -111,4 +130,14 @@ function Setup({ n }: { n: number }) {
       </div>
     </div>
   );
+}
+
+function timerSummary(speed: TimerSpeed): string {
+  if (speed === 'off') return 'No time limits.';
+  const fmt = (phase: string) => {
+    const secs = phaseSeconds(phase, speed)!;
+    return secs >= 60 ? `${Math.round((secs / 60) * 10) / 10} min` : `${secs} s`;
+  };
+  return `King's pick ${fmt('teamBuilding')} · vote ${fmt('teamVote')} · quest ${fmt('quest')} · Lady ${fmt('lady')}. ` +
+    'When time runs out: votes count as Approve, quest cards as Success, and the team or Lady target is picked at random.';
 }

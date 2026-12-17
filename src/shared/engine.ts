@@ -17,6 +17,8 @@ export interface Proposal {
   team: string[];
   votes: Record<string, boolean>;
   approved: boolean;
+  /** Players whose vote was filled in (as Approve) because time ran out. */
+  timedOut: string[];
 }
 
 export interface QuestResult {
@@ -52,11 +54,16 @@ export interface GameState {
 
 export type Action =
   | { type: 'beginRound' }
+  /** Sent by the server when a phase's time runs out: fills in the default for everyone who has not acted. */
+  | { type: 'timeout' }
   | { type: 'proposeTeam'; team: string[] }
   | { type: 'vote'; approve: boolean }
   | { type: 'questCard'; success: boolean }
   | { type: 'ladyTarget'; target: string }
   | { type: 'assassinate'; target: string };
+
+/** Actions a player may send; the others come from the server only. */
+export type PlayerAction = Exclude<Action, { type: 'beginRound' } | { type: 'timeout' }>;
 
 export class RuleError extends Error {}
 
@@ -112,8 +119,13 @@ function endGame(s: GameState, winner: Side, reason: string): GameState {
 }
 
 /** Applies an action from `actor` (null = the server itself). Returns a new state or throws RuleError. */
-export function applyAction(s: GameState, actor: string | null, action: Action): GameState {
+export function applyAction(s: GameState, actor: string | null, action: Action, rng: Rng = Math.random): GameState {
   switch (action.type) {
+    case 'timeout': {
+      if (actor !== null) throw new RuleError('Only the server can time out a phase');
+      return timeout(s, rng);
+    }
+
     case 'beginRound': {
       if (actor !== null) throw new RuleError('Only the server can start the round');
       if (s.phase !== 'reveal') throw new RuleError('The round has already started');
@@ -139,7 +151,7 @@ export function applyAction(s: GameState, actor: string | null, action: Action):
 
       const approvals = Object.values(votes).filter(Boolean).length;
       const approved = approvals > s.seats.length / 2;
-      const proposal: Proposal = { questIndex: s.questIndex, king: kingOf(s), team: s.proposedTeam!, votes, approved };
+      const proposal: Proposal = { questIndex: s.questIndex, king: kingOf(s), team: s.proposedTeam!, votes, approved, timedOut: [] };
       const next: GameState = {
         ...s,
         votes: {},
@@ -204,6 +216,48 @@ export function applyAction(s: GameState, actor: string | null, action: Action):
         : endGame(done, 'good', 'Three quests succeeded and Merlin stayed hidden');
     }
   }
+}
+
+/** Timeout defaults: missing votes = Approve, missing quest cards = Success, random team / Lady target. */
+function timeout(s: GameState, rng: Rng): GameState {
+  switch (s.phase) {
+    case 'reveal':
+      return { ...s, phase: 'teamBuilding' };
+    case 'teamBuilding': {
+      const team = shuffle(s.seats.map((p) => p.id), rng).slice(0, teamSize(s));
+      return applyAction(s, kingOf(s), { type: 'proposeTeam', team });
+    }
+    case 'teamVote': {
+      const missing = s.seats.map((p) => p.id).filter((id) => !(id in s.votes));
+      let next = s;
+      for (const id of missing) next = applyAction(next, id, { type: 'vote', approve: true });
+      const last = next.proposals[next.proposals.length - 1]!;
+      const proposals = [...next.proposals.slice(0, -1), { ...last, timedOut: missing }];
+      return { ...next, proposals };
+    }
+    case 'quest': {
+      let next = s;
+      for (const id of s.proposedTeam!.filter((id) => !(id in s.questCards))) {
+        next = applyAction(next, id, { type: 'questCard', success: true });
+      }
+      return next;
+    }
+    case 'lady': {
+      const options = s.seats.map((p) => p.id).filter((id) => id !== s.ladyHolder && !s.ladyPrevious.includes(id));
+      const target = options[Math.floor(rng() * options.length)]!;
+      return applyAction(s, s.ladyHolder, { type: 'ladyTarget', target });
+    }
+    default:
+      return s;
+  }
+}
+
+/**
+ * Identifies the current timed step. It changes whenever a new timer should start
+ * (new phase, new proposal, new quest...), and stays the same while players act within a step.
+ */
+export function stepKey(s: GameState): string {
+  return [s.phase, s.questIndex, s.proposals.length, s.ladyChecks.length].join(':');
 }
 
 // ---------------------------------------------------------------------------

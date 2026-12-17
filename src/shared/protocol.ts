@@ -1,4 +1,5 @@
-import type { Action, PlayerView } from './engine';
+import type { PlayerAction, PlayerView } from './engine';
+import type { TimerSpeed } from './rules';
 
 export interface LobbyPlayer { id: string; name: string; connected: boolean }
 
@@ -7,8 +8,9 @@ export interface RoomState {
   hostId: string;
   players: LobbyPlayer[];
   lady: boolean;
-  /** Milliseconds left on the role-reveal countdown, when it is running. */
-  revealMsLeft: number | null;
+  timerSpeed: TimerSpeed;
+  /** Time left on the current phase's countdown (role reveal or a timed phase), when one is running. */
+  deadline: { msLeft: number; totalMs: number } | null;
   game: PlayerView | null;
 }
 
@@ -23,10 +25,11 @@ export interface ClientToServer {
   leaveRoom: (ack: Ack) => void;
   setOrder: (p: { order: string[] }, ack: Ack) => void;
   setLady: (p: { lady: boolean }, ack: Ack) => void;
+  setTimers: (p: { speed: TimerSpeed }, ack: Ack) => void;
   kick: (p: { playerId: string }, ack: Ack) => void;
   startGame: (ack: Ack) => void;
   backToLobby: (ack: Ack) => void;
-  action: (p: { action: Exclude<Action, { type: 'beginRound' }> }, ack: Ack) => void;
+  action: (p: { action: PlayerAction }, ack: Ack) => void;
 }
 
 export interface ServerToClient {

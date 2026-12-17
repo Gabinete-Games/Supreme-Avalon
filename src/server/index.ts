@@ -126,6 +126,7 @@ io.on('connection', (socket: S) => {
 
   socket.on('setOrder', (p, ack) => hostAction((r, id) => store.setOrder(r, id, p?.order))(ack));
   socket.on('setLady', (p, ack) => hostAction((r, id) => store.setLady(r, id, p?.lady))(ack));
+  socket.on('setTimers', (p, ack) => hostAction((r, id) => store.setTimers(r, id, p?.speed))(ack));
   socket.on('startGame', (ack) => hostAction((r, id) => store.start(r, id))(ack));
   socket.on('backToLobby', (ack) => hostAction((r, id) => store.endGame(r, id))(ack));
   socket.on('action', (p, ack) => hostAction((r, id) => store.act(r, id, p?.action))(ack));

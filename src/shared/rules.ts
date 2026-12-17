@@ -51,3 +51,28 @@ export function sideOf(role: Role): Side {
 export function assassinRole(roles: Role[]): Role {
   return roles.includes('minion') ? 'minion' : 'morgana';
 }
+
+export type TimedPhase = 'teamBuilding' | 'teamVote' | 'quest' | 'lady';
+export type TimerSpeed = 'off' | 'fast' | 'normal' | 'relaxed';
+
+/** Seconds allowed for each timed phase at normal speed. The assassination is never timed. */
+export const PHASE_SECONDS: Record<TimedPhase, number> = {
+  teamBuilding: 180,
+  teamVote: 45,
+  quest: 30,
+  lady: 60,
+};
+
+export const TIMER_SPEEDS: Record<TimerSpeed, { label: string; factor: number | null }> = {
+  off: { label: 'Off', factor: null },
+  fast: { label: 'Fast', factor: 0.5 },
+  normal: { label: 'Normal', factor: 1 },
+  relaxed: { label: 'Relaxed', factor: 2 },
+};
+
+/** Seconds for a phase at the given speed, or null when it is untimed. */
+export function phaseSeconds(phase: string, speed: TimerSpeed): number | null {
+  const factor = TIMER_SPEEDS[speed].factor;
+  if (factor === null || !(phase in PHASE_SECONDS)) return null;
+  return Math.round(PHASE_SECONDS[phase as TimedPhase] * factor);
+}

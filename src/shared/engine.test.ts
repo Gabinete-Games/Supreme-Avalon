@@ -169,3 +169,62 @@ describe('Lady of the Lake and the endgame', () => {
     expect(s.winner).toBe('evil');
   });
 });
+
+describe('timeouts', () => {
+  const timeout = (s: GameState, seed = 5) => applyAction(s, null, { type: 'timeout' }, rng(seed));
+
+  it('players cannot send a timeout', () => {
+    const s = start(5);
+    expect(() => applyAction(s, kingOf(s), { type: 'timeout' })).toThrow(RuleError);
+  });
+
+  it('ends the reveal', () => {
+    expect(timeout(createGame(seats(5), { lady: false }, rng(2))).phase).toBe('teamBuilding');
+  });
+
+  it('picks a random team of the right size for a slow King', () => {
+    const s = timeout(start(8));
+    expect(s.phase).toBe('teamVote');
+    expect(new Set(s.proposedTeam).size).toBe(teamSize(start(8)));
+  });
+
+  it('counts missing votes as Approve and records who timed out', () => {
+    let s = propose(start(5));
+    s = applyAction(s, 'p0', { type: 'vote', approve: false });
+    s = applyAction(s, 'p1', { type: 'vote', approve: false });
+    s = timeout(s);
+    const last = s.proposals.at(-1)!;
+    expect(last.timedOut.sort()).toEqual(['p2', 'p3', 'p4']);
+    expect(last.votes.p2).toBe(true);
+    expect(last.approved).toBe(true);
+    expect(s.phase).toBe('quest');
+  });
+
+  it('counts missing quest cards as Success', () => {
+    let s = start(5, false);
+    s = voteAll(propose(s, teamOf(s, true)), true);
+    const evil = s.proposedTeam!.find((id) => sideOf(s.roles[id]!) === 'evil')!;
+    s = applyAction(s, evil, { type: 'questCard', success: false });
+    s = timeout(s);
+    expect(s.questResults[0]).toMatchObject({ fails: 1, success: false });
+  });
+
+  it('sends a slow Lady to a random eligible player', () => {
+    let s = start(5, true, 7);
+    for (let i = 0; i < 2; i++) s = playQuest(voteAll(propose(s, teamOf(s, false)), true), false);
+    expect(s.phase).toBe('lady');
+    const holder = s.ladyHolder!;
+    for (let seed = 1; seed < 10; seed++) {
+      const t = timeout(s, seed);
+      expect(t.phase).toBe('teamBuilding');
+      expect(s.ladyPrevious).not.toContain(t.ladyHolder);
+      expect(t.ladyChecks.at(-1)!.holder).toBe(holder);
+    }
+  });
+
+  it('leaves the assassination untouched', () => {
+    let s = start(5, false, 9);
+    for (let i = 0; i < 3; i++) s = playQuest(voteAll(propose(s, teamOf(s, false)), true), false);
+    expect(timeout(s)).toBe(s);
+  });
+});

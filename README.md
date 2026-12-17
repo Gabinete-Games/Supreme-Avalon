@@ -4,7 +4,9 @@ Online Avalon (The Resistance) for 5–10 players, one phone each. The host crea
 scanning its QR code or typing the 4-letter code.
 
 Roles: Merlin, Percival, Loyal Servants / Morgana, Mordred, Oberon, Minion, with a fixed set per player count
-(`src/shared/rules.ts`). Lady of the Lake is an option in the lobby.
+(`src/shared/rules.ts`). Lady of the Lake and time limits (Off / Fast / Normal / Relaxed) are set in the lobby.
+When time runs out, missing votes count as Approve, missing quest cards as Success, and a slow King's team or
+Lady of the Lake target is picked at random. Card art credits: `CREDITS.md`.
 
 ## Run locally
 

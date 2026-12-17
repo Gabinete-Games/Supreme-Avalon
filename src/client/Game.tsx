@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Action, PlayerView, Proposal, QuestResult } from '../shared/engine';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { PlayerAction, PlayerView, Proposal, QuestResult } from '../shared/engine';
 import type { RoomState } from '../shared/protocol';
 import { MAX_REJECTIONS, ROLE_INFO } from '../shared/rules';
 import { call } from './socket';
+import { CrownIcon, LadyIcon, QuestCardFace, QuestShield, roleArt, type QuestState } from './art';
 import type { Run } from './App';
 
 type Props = { room: RoomState; receivedAt: number; me: string; run: Run };
@@ -12,12 +13,16 @@ export function Game({ room, receivedAt, me, run }: Props) {
   const name = (id: string) => g.seats.find((s) => s.id === id)?.name ?? '?';
   const isHost = room.hostId === me;
   const modal = useResultQueue(g);
+  const deadline: Deadline | null = room.deadline
+    ? { endsAt: receivedAt + room.deadline.msLeft, totalMs: room.deadline.totalMs }
+    : null;
 
   if (g.phase === 'reveal') {
-    return <Reveal g={g} name={name} endsAt={receivedAt + (room.revealMsLeft ?? 0)} />;
+    return <Reveal g={g} name={name} endsAt={deadline?.endsAt ?? receivedAt} />;
   }
 
   return (
+    <DeadlineContext.Provider value={deadline}>
     <div className="game stack">
       <Board g={g} name={name} room={room} />
       <ActionPanel g={g} me={me} name={name} run={run} isHost={isHost} />
@@ -55,19 +60,48 @@ export function Game({ room, receivedAt, me, run }: Props) {
         </div>
       )}
     </div>
+    </DeadlineContext.Provider>
   );
 }
 
 // ---------------------------------------------------------------------------
 
+interface Deadline { endsAt: number; totalMs: number }
+const DeadlineContext = createContext<Deadline | null>(null);
+
+function useNow(intervalMs = 250) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return now;
+}
+
+/** Circular countdown for the current timed phase; red in the last 10 seconds. */
+function Countdown({ deadline }: { deadline: Deadline }) {
+  const now = useNow();
+  const msLeft = Math.max(0, deadline.endsAt - now);
+  const secs = Math.ceil(msLeft / 1000);
+  const fraction = deadline.totalMs ? msLeft / deadline.totalMs : 0;
+  const r = 20;
+  const c = 2 * Math.PI * r;
+  const label = secs >= 60 ? `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : `${secs}`;
+  return (
+    <div className={`countdown-ring ${secs <= 10 ? 'urgent' : ''}`} role="timer" aria-label={`${secs} seconds left`}>
+      <svg viewBox="0 0 48 48" width="48" height="48">
+        <circle cx="24" cy="24" r={r} className="track" />
+        <circle cx="24" cy="24" r={r} className="progress" strokeDasharray={c} strokeDashoffset={c * (1 - fraction)} />
+      </svg>
+      <span>{label}</span>
+    </div>
+  );
+}
+
 type Name = (id: string) => string;
 
 function Reveal({ g, name, endsAt }: { g: PlayerView; name: Name; endsAt: number }) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(t);
-  }, []);
+  const now = useNow();
   const secs = Math.max(0, Math.ceil((endsAt - now) / 1000));
   return (
     <div className="reveal stack">
@@ -82,8 +116,13 @@ function RoleCardView({ g, name }: { g: PlayerView; name: Name }) {
   const c = g.card;
   return (
     <div className={`role-card ${c.side}`}>
-      <div className="side-label">{c.side === 'good' ? 'Good' : 'Evil'}</div>
-      <div className="role-name">{c.name}</div>
+      <div className="role-art">
+        <img src={roleArt(c.role, g.me)} alt="" draggable={false} />
+        <div className="role-title">
+          <div className="side-label">{c.side === 'good' ? 'Loyal to Arthur' : 'Servant of Mordred'}</div>
+          <div className="role-name">{c.name}</div>
+        </div>
+      </div>
       <p className="blurb">{c.blurb}</p>
       {c.sees && (
         <div className="sees">
@@ -123,23 +162,26 @@ function Board({ g, name, room }: { g: PlayerView; name: Name; room: RoomState }
   const connected = new Map(room.players.map((p) => [p.id, p.connected]));
   const team = g.proposedTeam ?? [];
   return (
-    <div className="card stack">
+    <div className="card stack board">
       <div className="quests">
         {g.questSizes.map((size, i) => {
           const r = g.questResults[i];
-          const cls = r ? (r.success ? 'success' : 'fail') : i === g.questIndex && g.phase !== 'gameOver' ? 'current' : '';
+          const state: QuestState = r
+            ? (r.success ? 'success' : 'fail')
+            : i === g.questIndex && g.phase !== 'gameOver' ? 'current' : 'pending';
+          const twoFails = g.questFailsNeeded[i]! > 1;
           return (
-            <div key={i} className={`quest ${cls}`}>
-              <div className="quest-size">{size}</div>
-              {g.questFailsNeeded[i]! > 1 && <div className="quest-note">2 fails</div>}
+            <div key={i} className="quest">
+              <QuestShield size={size} state={state} twoFails={twoFails} index={i} />
+              <div className="quest-label">{twoFails ? '2 fails' : `Quest ${i + 1}`}</div>
             </div>
           );
         })}
       </div>
-      <div className="rejections">
+      <div className="rejections" aria-label={`${g.rejections} of ${MAX_REJECTIONS} teams rejected`}>
         <span className="muted small">Rejected teams</span>
         {Array.from({ length: MAX_REJECTIONS }, (_, i) => (
-          <span key={i} className={`dot ${i < g.rejections ? 'on' : ''}`} />
+          <span key={i} className={`token ${i < g.rejections ? 'on' : ''} ${i === MAX_REJECTIONS - 1 ? 'last' : ''}`}>{i + 1}</span>
         ))}
       </div>
       <ul className="players">
@@ -149,11 +191,14 @@ function Board({ g, name, room }: { g: PlayerView; name: Name; room: RoomState }
           if (g.phase === 'quest' && team.includes(s.id) && g.questPlayedIds.includes(s.id)) marks.push('played');
           return (
             <li key={s.id} className={`${team.includes(s.id) ? 'on-team' : ''} ${connected.get(s.id) ? '' : 'offline'}`}>
+              {g.allRoles && <img className="avatar" src={roleArt(g.allRoles[s.id]!, s.id)} alt="" />}
               <span className="grow">
                 {name(s.id)}
                 {s.id === g.me && <span className="tag">you</span>}
-                {g.king === s.id && g.phase !== 'gameOver' && <span className="tag king">King</span>}
-                {g.ladyHolder === s.id && <span className="tag lady">Lady</span>}
+                {g.king === s.id && g.phase !== 'gameOver' && (
+                  <span className="tag king"><CrownIcon size={14} /> King</span>
+                )}
+                {g.ladyHolder === s.id && <span className="tag lady"><LadyIcon size={14} /> Lady</span>}
                 {g.allRoles && (
                   <span className={`tag ${ROLE_INFO[g.allRoles[s.id]!].side}`}>{ROLE_INFO[g.allRoles[s.id]!].name}</span>
                 )}
@@ -169,7 +214,7 @@ function Board({ g, name, room }: { g: PlayerView; name: Name; room: RoomState }
 }
 
 function ActionPanel({ g, me, name, run, isHost }: { g: PlayerView; me: string; name: Name; run: Run; isHost: boolean }) {
-  const act = (action: Exclude<Action, { type: 'beginRound' }>) => run(() => call('action', { action }));
+  const act = (action: PlayerAction) => run(() => call('action', { action }));
   const questNo = g.questIndex + 1;
 
   switch (g.phase) {
@@ -272,9 +317,13 @@ function ActionPanel({ g, me, name, run, isHost }: { g: PlayerView; me: string; 
 }
 
 function Panel({ title, children, className = '' }: { title: string; children: ReactNode; className?: string }) {
+  const deadline = useContext(DeadlineContext);
   return (
     <div className={`card stack panel ${className}`}>
-      <h2>{title}</h2>
+      <div className="panel-head">
+        <h2>{title}</h2>
+        {deadline && <Countdown deadline={deadline} />}
+      </div>
       {children}
     </div>
   );
@@ -328,7 +377,10 @@ function VoteResult({ p, name, n }: { p: Proposal; name: Name; n: number }) {
       <ul className="votes">
         {Object.keys(p.votes).map((id) => (
           <li key={id}>
-            <span className="grow">{name(id)}</span>
+            <span className="grow">
+              {name(id)}
+              {p.timedOut.includes(id) && <span className="tag">timed out</span>}
+            </span>
             <span className={p.votes[id] ? 'good-text' : 'evil-text'}>{p.votes[id] ? 'Approve' : 'Reject'}</span>
           </li>
         ))}
@@ -343,7 +395,7 @@ function QuestResultView({ q, index }: { q: QuestResult; index: number }) {
     <div className="stack center">
       <h2 className={q.success ? 'good-text' : 'evil-text'}>Quest {index + 1} {q.success ? 'succeeded' : 'failed'}</h2>
       <div className="cards">
-        {cards.map((ok, i) => <span key={i} className={`qcard ${ok ? 'success' : 'fail'}`}>{ok ? 'Success' : 'Fail'}</span>)}
+        {cards.map((ok, i) => <QuestCardFace key={i} success={ok} />)}
       </div>
       {q.failsNeeded > 1 && <p className="small muted">This quest needed {q.failsNeeded} fails.</p>}
     </div>

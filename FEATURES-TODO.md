@@ -11,6 +11,8 @@
 - More roles (e.g. Assassin as its own card, Lancelot variants).
 - Let the host choose the Assassin, or let evil players pick one together.
 - Option to change the reveal countdown length (now 10 s, `REVEAL_SECONDS` in `src/shared/rules.ts`).
+- Per-phase custom time limits (now one speed setting scaling `PHASE_SECONDS`).
+- Original commissioned art for the role cards (now public-domain illustrations, see `CREDITS.md`).
 
 ## Online play (Mode 2)
 - Rooms survive a server restart or redeploy (they are in memory only, so a restart ends every game).

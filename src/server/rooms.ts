@@ -1,6 +1,6 @@
 import { randomBytes, randomInt, randomUUID } from 'node:crypto';
-import { RuleError, applyAction, createGame, viewFor, type Action, type GameState } from '../shared/engine';
-import { MAX_PLAYERS, MIN_PLAYERS, REVEAL_SECONDS } from '../shared/rules';
+import { RuleError, applyAction, createGame, stepKey, viewFor, type GameState, type PlayerAction } from '../shared/engine';
+import { MAX_PLAYERS, MIN_PLAYERS, REVEAL_SECONDS, TIMER_SPEEDS, phaseSeconds, type TimerSpeed } from '../shared/rules';
 import type { RoomState, Session } from '../shared/protocol';
 
 export interface Player { id: string; name: string; token: string; sockets: Set<string> }
@@ -10,9 +10,10 @@ export interface Room {
   hostId: string;
   players: Player[];
   lady: boolean;
+  timerSpeed: TimerSpeed;
   game: GameState | null;
-  revealEndsAt: number | null;
-  revealTimer: NodeJS.Timeout | null;
+  /** The running countdown: role reveal or a timed phase. `key` is the game step it belongs to. */
+  timer: { key: string; endsAt: number; totalMs: number; handle: NodeJS.Timeout } | null;
   lastActivity: number;
 }
 
@@ -60,8 +61,8 @@ export class RoomStore {
     if (this.rooms.size >= MAX_ROOMS) throw new UserError('The server is full, try again later');
     const player = this.newPlayer(this.cleanName(name));
     const room: Room = {
-      code: this.newCode(), hostId: player.id, players: [player], lady: true,
-      game: null, revealEndsAt: null, revealTimer: null, lastActivity: Date.now(),
+      code: this.newCode(), hostId: player.id, players: [player], lady: true, timerSpeed: 'normal',
+      game: null, timer: null, lastActivity: Date.now(),
     };
     this.rooms.set(room.code, room);
     return { room, player };
@@ -123,21 +124,21 @@ export class RoomStore {
     this.touch(room);
   }
 
+  setTimers(room: Room, playerId: string, speed: unknown) {
+    this.requireHost(room, playerId);
+    if (room.game) throw new UserError('The game has started');
+    if (typeof speed !== 'string' || !(speed in TIMER_SPEEDS)) throw new UserError('Invalid timer setting');
+    room.timerSpeed = speed as TimerSpeed;
+    this.touch(room);
+  }
+
   start(room: Room, playerId: string) {
     this.requireHost(room, playerId);
     if (room.game) throw new UserError('The game has already started');
     const n = room.players.length;
     if (n < MIN_PLAYERS || n > MAX_PLAYERS) throw new UserError(`You need ${MIN_PLAYERS}–${MAX_PLAYERS} players`);
     room.game = createGame(room.players.map((p) => ({ id: p.id, name: p.name })), { lady: room.lady });
-    room.revealEndsAt = Date.now() + REVEAL_SECONDS * 1000;
-    room.revealTimer = setTimeout(() => {
-      room.revealTimer = null;
-      room.revealEndsAt = null;
-      if (room.game?.phase === 'reveal') {
-        room.game = applyAction(room.game, null, { type: 'beginRound' });
-        this.onChange(room);
-      }
-    }, REVEAL_SECONDS * 1000);
+    this.schedule(room);
     this.touch(room);
   }
 
@@ -148,22 +149,43 @@ export class RoomStore {
     this.touch(room);
   }
 
-  act(room: Room, playerId: string, action: Action) {
+  act(room: Room, playerId: string, action: PlayerAction) {
     if (!room.game) throw new UserError('No game in progress');
-    if (!action || typeof action !== 'object' || action.type === 'beginRound') throw new UserError('Invalid action');
+    const type = (action as { type?: unknown } | null)?.type;
+    if (type === 'beginRound' || type === 'timeout') throw new UserError('Invalid action');
     try {
       room.game = applyAction(room.game, playerId, action);
     } catch (e) {
       if (e instanceof RuleError) throw new UserError(e.message);
       throw new UserError('Invalid action');
     }
+    this.schedule(room);
     this.touch(room);
   }
 
+  /** Starts a countdown when the game reaches a new timed step; on expiry, applies the timeout defaults. */
+  schedule(room: Room) {
+    const game = room.game;
+    const key = game ? stepKey(game) : null;
+    if (key !== null && room.timer?.key === key) return;
+    this.clearTimer(room);
+    if (!game || key === null) return;
+    const secs = game.phase === 'reveal' ? REVEAL_SECONDS : phaseSeconds(game.phase, room.timerSpeed);
+    if (secs === null) return;
+    const totalMs = secs * 1000;
+    const handle = setTimeout(() => {
+      room.timer = null;
+      if (!room.game || stepKey(room.game) !== key) return;
+      room.game = applyAction(room.game, null, { type: 'timeout' });
+      this.schedule(room);
+      this.onChange(room);
+    }, totalMs);
+    room.timer = { key, endsAt: Date.now() + totalMs, totalMs, handle };
+  }
+
   private clearTimer(room: Room) {
-    if (room.revealTimer) clearTimeout(room.revealTimer);
-    room.revealTimer = null;
-    room.revealEndsAt = null;
+    if (room.timer) clearTimeout(room.timer.handle);
+    room.timer = null;
   }
 
   delete(room: Room) {
@@ -187,7 +209,8 @@ export class RoomStore {
       hostId: room.hostId,
       players: room.players.map((p) => ({ id: p.id, name: p.name, connected: p.sockets.size > 0 })),
       lady: room.lady,
-      revealMsLeft: room.revealEndsAt ? Math.max(0, room.revealEndsAt - Date.now()) : null,
+      timerSpeed: room.timerSpeed,
+      deadline: room.timer ? { msLeft: Math.max(0, room.timer.endsAt - Date.now()), totalMs: room.timer.totalMs } : null,
       game: room.game ? viewFor(room.game, playerId) : null,
     };
   }
